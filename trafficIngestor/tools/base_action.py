@@ -147,6 +147,12 @@ class BaseAction(ABC):
     ssl_key_lowest_size = 1000
     browser_name = "Chrome"
     delete_invalid_files_on_fail = True
+    # 软拦截页判定：站点可能返回 HTTP 200 但正文只有十几字节（例如 CNN 的
+    # "Unknown Error"）。正文和 HTML 同时低于阈值时按失败处理，避免假成功。
+    min_page_text_chars = 200
+    min_page_html_bytes = 2048
+    # 落盘正文与 DOM 正文差异过大（例如只抓到同意墙弹层）时的最小比较基数。
+    min_saved_text_compare_chars = 2000
 
     def __init__(self):
         self.allowed_domain = ""
@@ -322,8 +328,9 @@ class BaseAction(ABC):
         response_url = str(navigation.get("name") or current_url or requested_url or "")
         title = str(navigation.get("title") or "")
         body_text = str(navigation.get("bodyText") or "")
+        saved_text = self._read_page_text(content_path, limit=200_000)
         if not body_text:
-            body_text = self._read_page_text(content_path, limit=200_000)
+            body_text = saved_text
         html = page_html if page_html is not None else self._read_page_text(html_path)
         human_verification, verification_signals = self.detect_human_verification(
             title,
@@ -344,7 +351,40 @@ class BaseAction(ABC):
             "title": title[:300],
             "human_verification": human_verification,
             "human_verification_signals": verification_signals,
+            "text_length": len(body_text),
+            "html_length": len(html),
+            "saved_text_length": len(saved_text),
         }
+
+    def evaluate_content_quality(self, page_validation):
+        """识别 HTTP 200 但没有真实正文的软拦截页，返回 (ok, reason, detail)。"""
+        text_length = int(page_validation.get("text_length") or 0)
+        html_length = int(page_validation.get("html_length") or 0)
+        saved_text_length = int(page_validation.get("saved_text_length") or 0)
+        if (
+            text_length >= self.min_page_text_chars
+            or html_length >= self.min_page_html_bytes
+        ):
+            # 页面有内容，但落盘正文可能只抓到弹层（例如同意墙），按提取失败处理。
+            if (
+                text_length >= self.min_saved_text_compare_chars
+                and saved_text_length * 10 < text_length
+            ):
+                return (
+                    False,
+                    "content_truncated",
+                    f"text_length={text_length}, saved_text_length={saved_text_length}",
+                )
+            return True, "", ""
+
+        detail = (
+            f"text_length={text_length}<{self.min_page_text_chars}, "
+            f"html_length={html_length}<{self.min_page_html_bytes}"
+        )
+        mime_type = str(page_validation.get("document_mime_type", "") or "")
+        if mime_type:
+            detail += f", mime_type={mime_type}"
+        return False, "empty_page", detail
 
     @staticmethod
     def is_unhealthy_browser_error(error_text):
@@ -440,6 +480,16 @@ class BaseAction(ABC):
         verification_signals = page_validation.get("human_verification_signals", [])
         if page_validation.get("human_verification") and verification_signals:
             reasons.append("human_verification=" + ",".join(verification_signals[:6]))
+        if page_validation.get("failure_reason") == "empty_page":
+            reasons.append(
+                "EMPTY_PAGE="
+                + str(page_validation.get("content_quality_detail", "") or "")
+            )
+        if page_validation.get("failure_reason") == "content_truncated":
+            reasons.append(
+                "CONTENT_TRUNCATED="
+                + str(page_validation.get("content_quality_detail", "") or "")
+            )
 
         pcap = path_diagnostics["pcap_path"]
         ssl_key = path_diagnostics["ssl_key_file_path"]
@@ -676,6 +726,14 @@ class BaseAction(ABC):
             page_not_found = True
         if page_not_found and not page_failure_reason:
             page_failure_reason = "page_not_found"
+        if not page_failure_reason and not open_url_error and page_validation:
+            content_ok, quality_reason, quality_detail = self.evaluate_content_quality(
+                page_validation
+            )
+            if not content_ok:
+                page_failure_reason = quality_reason
+                page_validation["failure_reason"] = quality_reason
+                page_validation["content_quality_detail"] = quality_detail
         page_rejected = bool(page_failure_reason)
 
         if traffic_thread is not None:
@@ -706,6 +764,16 @@ class BaseAction(ABC):
             elif page_failure_reason == "human_verification":
                 signals = page_validation.get("human_verification_signals", [])
                 self.logger.warning(f"检测到人机验证页面: {', '.join(signals)}")
+            elif page_failure_reason == "empty_page":
+                self.logger.warning(
+                    "页面正文为空或过短（疑似软拦截）: "
+                    f"{page_validation.get('content_quality_detail', '')}"
+                )
+            elif page_failure_reason == "content_truncated":
+                self.logger.warning(
+                    "落盘正文远少于页面正文（疑似被弹层/同意墙挡住）: "
+                    f"{page_validation.get('content_quality_detail', '')}"
+                )
             else:
                 self.logger.warning("页面不存在")
         elif self.validate_files(pcap_path, ssl_key_file_path, content_path, html_path) and path_diagnostics["screenshot_path"]["exists"]:

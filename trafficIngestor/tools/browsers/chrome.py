@@ -64,6 +64,19 @@ function __select_all_and_copy_capture(){
 }
 """
 
+# 站点常用 inert 把正文从"可选中内容"里摘出去（例如 CNN 美国站的 CCPA 同意墙）。
+# 全选复制依赖可选中性，所以在抓取前先解除 inert，等价于用户点掉弹层后的页面状态。
+JS_RELEASE_INERT = r"""
+function __release_inert_for_capture(){
+  let removed = 0;
+  document.querySelectorAll('[inert]').forEach(function (el) {
+    el.removeAttribute('inert');
+    removed += 1;
+  });
+  return removed;
+}
+"""
+
 CHROME_BACKGROUND_BLOCKED_HOSTS = (
     "www.google.com",
     "accounts.google.com",
@@ -117,6 +130,113 @@ def get_chrome_background_blocked_hosts(allowed_domain=None):
 
 def _env_flag_enabled(name):
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+# 无头 Chrome 的默认 UA 带 "HeadlessChrome/"，部分站点（例如 CNN/Fastly）会把这种
+# 客户端判定成爬虫，直接返回 HTTP 200 但正文只有十几字节的空壳响应。默认把 UA 换成
+# 标准桌面标识，并用真实版本号重建一致的 Client Hints，避免 UA 与 Sec-CH-UA 矛盾。
+DESKTOP_UA_ENV = "CHROME_DESKTOP_UA"
+
+
+def desktop_user_agent_enabled():
+    """CHROME_DESKTOP_UA 未设置时默认开启，显式设为 0/false/no/off 时关闭。"""
+    raw_value = os.environ.get(DESKTOP_UA_ENV)
+    if raw_value is None or not str(raw_value).strip():
+        return True
+    return str(raw_value).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def build_desktop_user_agent(raw_user_agent):
+    """去掉 UA 里的 headless 标记，其余部分保持不变。"""
+    return str(raw_user_agent or "").replace("HeadlessChrome/", "Chrome/").strip()
+
+
+def build_static_user_agent_metadata(product):
+    """用 Chrome 真实版本构造与桌面 Chrome 一致的 UA-CH 元数据。"""
+    full_version = str(product or "").split("/", 1)[-1].strip()
+    major_version = full_version.split(".")[0] if full_version else ""
+    if not major_version:
+        return {}
+    return {
+        "brands": [
+            {"brand": "Google Chrome", "version": major_version},
+            {"brand": "Not_A Brand", "version": "8"},
+            {"brand": "Chromium", "version": major_version},
+        ],
+        "fullVersionList": [
+            {"brand": "Google Chrome", "version": full_version},
+            {"brand": "Not_A Brand", "version": "8.0.0.0"},
+            {"brand": "Chromium", "version": full_version},
+        ],
+        "fullVersion": full_version,
+        "platform": "Linux",
+        "platformVersion": "",
+        "architecture": "x86",
+        "bitness": "64",
+        "model": "",
+        "mobile": False,
+        "wow64": False,
+        "formFactors": ["Desktop"],
+    }
+
+
+def apply_desktop_user_agent(browser, logger=None):
+    """把 headless UA 换成桌面标识；UA 与 Client Hints 必须同时改，否则更可疑。"""
+    if not desktop_user_agent_enabled():
+        return
+
+    try:
+        info = browser.execute_cdp_cmd("Browser.getVersion", {}) or {}
+        raw_user_agent = str(info.get("userAgent", "") or "")
+        desktop_user_agent = build_desktop_user_agent(raw_user_agent)
+        if not desktop_user_agent or desktop_user_agent == raw_user_agent:
+            return
+
+        params = {"userAgent": desktop_user_agent}
+        metadata = build_static_user_agent_metadata(info.get("product", ""))
+        if metadata:
+            params["userAgentMetadata"] = metadata
+        browser.execute_cdp_cmd("Emulation.setUserAgentOverride", params)
+        if logger is not None:
+            logger.info(f"Chrome UA 已覆盖为桌面标识: {desktop_user_agent}")
+    except Exception as e:
+        _log_driver_warning(
+            logger,
+            f"Chrome UA 覆盖失败，继续使用默认 UA: {type(e).__name__}: {e}",
+        )
+
+
+INERT_RELEASE_ENV = "CHROME_RELEASE_INERT"
+
+
+def inert_release_enabled():
+    """CHROME_RELEASE_INERT 未设置时默认开启，显式设为 0/false/no/off 时关闭。"""
+    raw_value = os.environ.get(INERT_RELEASE_ENV)
+    if raw_value is None or not str(raw_value).strip():
+        return True
+    return str(raw_value).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def release_inert_content(driver, logger=None):
+    """解除页面上的 inert 标记，让被弹层挡住的正文重新进入可选中内容。"""
+    if not inert_release_enabled():
+        return 0
+
+    try:
+        removed = driver.execute_script(
+            JS_RELEASE_INERT + "\nreturn __release_inert_for_capture();"
+        )
+        removed = int(removed or 0)
+    except Exception as e:
+        _log_driver_warning(
+            logger,
+            f"解除 inert 失败，按原样抓取: {type(e).__name__}: {e}",
+        )
+        return 0
+
+    if removed and logger is not None:
+        logger.info(f"已解除 inert 元素 {removed} 个（恢复正文可选中）")
+    return removed
 
 
 def _normalize_hosts(hosts):
@@ -574,6 +694,9 @@ def _create_chrome_driver(factory, task_name=None, formatted_time=None, parsers=
             pass
         raise
 
+    # 首次导航前统一替换 UA，避免站点按 "HeadlessChrome" 判定爬虫。
+    apply_desktop_user_agent(browser, logger)
+
     if ssl_key_file_path:
         browser._traffic_ingestor_ssl_key_source_path = raw_ssl_key_file_path or ssl_key_file_path
         browser._traffic_ingestor_ssl_key_final_path = ssl_key_file_path
@@ -963,6 +1086,9 @@ class ChromeAction:
         page_loaded = _load_url_and_wait(driver, url, wait_secs, logger)
         self.after_page_load(driver, logger)
         time.sleep(self.POST_LOAD_CAPTURE_WAIT_SECS)
+
+        # 同意墙等弹层会把正文标成 inert，导致全选复制拿不到正文，抓取前先解除。
+        release_inert_content(driver, logger)
 
         script = JS_SELECT_ALL_AND_COPY_CAPTURE + "\nreturn __select_all_and_copy_capture();"
         res = driver.execute_script(script)
