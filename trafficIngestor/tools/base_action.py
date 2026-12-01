@@ -314,7 +314,9 @@ class BaseAction(ABC):
                     responseStatus: nav && Number.isFinite(nav.responseStatus) ? nav.responseStatus : 0,
                     name: nav && nav.name ? nav.name : window.location.href,
                     title: document.title || '',
-                    bodyText: document.body ? (document.body.innerText || '').slice(0, 200000) : ''
+                    bodyText: document.body ? (document.body.innerText || '').slice(0, 200000) : '',
+                    documentURI: document.documentURI || '',
+                    hasErrorPage: !!document.querySelector('#main-frame-error')
                 };
                 """
             ) or {}
@@ -326,6 +328,16 @@ class BaseAction(ABC):
         except (TypeError, ValueError):
             http_status = 0
         response_url = str(navigation.get("name") or current_url or requested_url or "")
+        document_uri = str(navigation.get("documentURI") or "")
+        # 导航失败的两种落点：
+        # 1) Chrome 内置错误页：documentURI 是 chrome-error://chromewebdata/，带 #main-frame-error；
+        # 2) 导航被中断后回落到 chrome://new-tab-page 等内部页，正文为 0。
+        # 这两类页面 HTML 都有上百 KB、正文几乎没有，只能靠 documentURI 识别。
+        error_page = (
+            bool(navigation.get("hasErrorPage"))
+            or document_uri.startswith("chrome-error://")
+            or document_uri.startswith("chrome://")
+        )
         title = str(navigation.get("title") or "")
         body_text = str(navigation.get("bodyText") or "")
         saved_text = self._read_page_text(content_path, limit=200_000)
@@ -339,7 +351,9 @@ class BaseAction(ABC):
         )
 
         failure_reason = ""
-        if http_status >= 400:
+        if error_page:
+            failure_reason = "navigation_error"
+        elif http_status >= 400:
             failure_reason = "http_error"
         elif human_verification:
             failure_reason = "human_verification"
@@ -354,6 +368,8 @@ class BaseAction(ABC):
             "text_length": len(body_text),
             "html_length": len(html),
             "saved_text_length": len(saved_text),
+            "document_uri": document_uri[:300],
+            "navigation_error": error_page,
         }
 
     def evaluate_content_quality(self, page_validation):
@@ -489,6 +505,11 @@ class BaseAction(ABC):
             reasons.append(
                 "CONTENT_TRUNCATED="
                 + str(page_validation.get("content_quality_detail", "") or "")
+            )
+        if page_validation.get("failure_reason") == "navigation_error":
+            reasons.append(
+                "NAVIGATION_ERROR=document_uri="
+                + str(page_validation.get("document_uri", "") or "")
             )
 
         pcap = path_diagnostics["pcap_path"]
@@ -773,6 +794,11 @@ class BaseAction(ABC):
                 self.logger.warning(
                     "落盘正文远少于页面正文（疑似被弹层/同意墙挡住）: "
                     f"{page_validation.get('content_quality_detail', '')}"
+                )
+            elif page_failure_reason == "navigation_error":
+                self.logger.warning(
+                    "浏览器导航失败（Chrome 错误页）: "
+                    f"{page_validation.get('document_uri', '')}"
                 )
             else:
                 self.logger.warning("页面不存在")

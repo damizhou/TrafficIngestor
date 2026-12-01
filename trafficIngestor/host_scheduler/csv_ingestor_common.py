@@ -186,6 +186,8 @@ class CsvTaskSourceMixin:
         "SCREENSHOT_MISSING",
         "EMPTY_PAGE",
         "CONTENT_TRUNCATED",
+        # 导航失败（Chrome 错误页）多为瞬时，保留行并允许重试。
+        "NAVIGATION_ERROR",
     )
     CSV_REMOVAL_HTTP_STATUS_MIN = 400
     CSV_OVERRIDE_PRESERVE_FAILURE_MARKERS = (
