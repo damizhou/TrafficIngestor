@@ -151,6 +151,85 @@ def build_desktop_user_agent(raw_user_agent):
     return str(raw_user_agent or "").replace("HeadlessChrome/", "Chrome/").strip()
 
 
+# 语言只在这里定义一次，避免三处各写一份后漂移。注意 Chrome 会把
+# intl.accept_languages 按逗号切分后原样作为 navigator.languages 暴露出来，
+# 所以页面脚本读到的数组就是 "zh-CN,zh;q=0.9" 切分的结果，二者天然一致。
+ACCEPT_LANGUAGE_HEADER = "zh-CN,zh;q=0.9"
+ACCEPT_LANGUAGES_PREF = ACCEPT_LANGUAGE_HEADER
+LANG_PRIMARY = "zh-CN"
+NAVIGATOR_LANGUAGES = [item.strip()
+                       for item in ACCEPT_LANGUAGE_HEADER.split(",") if item.strip()]
+
+# CDP 注入的反检测脚本。每个属性单独 try/catch：navigator.webdriver 的可配置性
+# 随 Chrome 版本变化，一次 defineProperty 抛错会让整段脚本中断（之前就是这样，
+# 结果 navigator.webdriver 一直是 true，等于没做伪装）。
+STEALTH_INIT_SCRIPT_TEMPLATE = """
+(() => {
+  const descriptors = {
+    webdriver: {get: () => undefined},
+    language: {get: () => __LANG__},
+    languages: {get: () => __LANGUAGES__},
+  };
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    try {
+      Object.defineProperty(Navigator.prototype, key,
+        Object.assign({configurable: true}, descriptor));
+    } catch (e) {}
+  }
+})();
+""".strip()
+
+
+def build_stealth_init_script():
+    """把语言常量注入脚本模板，保证 JS 侧与请求头/浏览器设置同源。"""
+    return (STEALTH_INIT_SCRIPT_TEMPLATE
+            .replace("__LANG__", json.dumps(LANG_PRIMARY))
+            .replace("__LANGUAGES__", json.dumps(NAVIGATOR_LANGUAGES)))
+
+
+def install_stealth_script(browser, logger=None):
+    """注入反检测脚本，返回 CDP 分配的 identifier（失败返回 None）。
+
+    Page 域必须先启用，否则 addScriptToEvaluateOnNewDocument 即使成功也不会
+    作用到后续文档上；两条命令都要检查返回值，不能静默失败。
+    """
+    try:
+        browser.execute_cdp_cmd("Page.enable", {})
+    except Exception as e:
+        _log_driver_warning(
+            logger, f"Page.enable 失败，反检测脚本可能不生效: {type(e).__name__}: {e}")
+
+    try:
+        result = browser.execute_cdp_cmd(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {"source": build_stealth_init_script()})
+    except Exception as e:
+        _log_driver_warning(logger, f"反检测脚本注入失败: {type(e).__name__}: {e}")
+        return None
+
+    identifier = (result or {}).get("identifier")
+    if not identifier:
+        _log_driver_warning(logger, "反检测脚本注入未返回 identifier，可能未生效")
+    return identifier
+
+
+def verify_stealth_script(browser, logger=None):
+    """在 about:blank 上回读 navigator.webdriver，确认注入确实生效。"""
+    try:
+        browser.execute_cdp_cmd("Page.navigate", {"url": "about:blank"})
+        webdriver_flag = browser.execute_script("return navigator.webdriver;")
+        languages = browser.execute_script("return navigator.languages;")
+    except Exception as e:
+        _log_driver_warning(logger, f"反检测脚本自检失败: {type(e).__name__}: {e}")
+        return False
+    if webdriver_flag not in (None, False):
+        _log_driver_warning(logger, f"反检测脚本未生效: navigator.webdriver={webdriver_flag!r}")
+        return False
+    if logger is not None:
+        logger.info(f"反检测脚本已生效: navigator.webdriver 已隐藏, languages={languages}")
+    return True
+
+
 def build_static_user_agent_metadata(product):
     """用 Chrome 真实版本构造与桌面 Chrome 一致的 UA-CH 元数据。"""
     full_version = str(product or "").split("/", 1)[-1].strip()
@@ -560,8 +639,6 @@ def _create_chrome_driver(factory, task_name=None, formatted_time=None, parsers=
         )
     normalized_blocked_hosts = _normalize_hosts(blocked_hosts)
 
-    _ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9"
-    _LANG_PRIMARY = "zh-CN"
     _DISABLED_CHROME_FEATURES = ",".join(factory.get_disabled_features(context))
 
     # 创建 ChromeOptions 实例
@@ -596,7 +673,7 @@ def _create_chrome_driver(factory, task_name=None, formatted_time=None, parsers=
     chrome_options.add_argument("--disable-software-rasterizer")  # 禁用软件光栅化
     chrome_options.add_argument("--disable-sync")
     chrome_options.add_argument("--autoplay-policy=no-user-gesture-required")  # 允许自动播放
-    chrome_options.add_argument(f"--lang={_LANG_PRIMARY}")  # 启动语言
+    chrome_options.add_argument(f"--lang={LANG_PRIMARY}")  # 启动语言
     chrome_options.add_argument("--disable-background-networking")  # 降低背景"噪音"联网
     chrome_options.add_argument("--metrics-recording-only")
     for argument in factory.get_startup_arguments(context):
@@ -638,7 +715,7 @@ def _create_chrome_driver(factory, task_name=None, formatted_time=None, parsers=
         "safebrowsing.enabled": False,
         "signin.allowed_on_next_startup": False,
         "translate.enabled": False,
-        "intl.accept_languages": _ACCEPT_LANGUAGE,  # 首选语言
+        "intl.accept_languages": ACCEPT_LANGUAGES_PREF,  # 首选语言（navigator.languages 同源）
     }
     chrome_options.add_experimental_option("prefs", prefs)
 
@@ -680,13 +757,10 @@ def _create_chrome_driver(factory, task_name=None, formatted_time=None, parsers=
                 )
             except Exception as e:
                 _log_driver_warning(logger, f"设置 Chrome URL 拦截规则失败: {e}")
-        browser.execute_cdp_cmd('Network.setExtraHTTPHeaders', {'headers': {'Accept-Language': _ACCEPT_LANGUAGE}})
-        browser.execute_cdp_cmd('Page.addScriptToEvaluateOnNewDocument',
-                                {'source': '''
-                                Object.defineProperty(navigator,"webdriver",{get:()=>undefined});
-                                Object.defineProperty(navigator,"language",{get:()=> "zh-CN"});
-                                Object.defineProperty(navigator,"languages",{get:()=> ["zh-CN","zh"]});
-                                '''.strip()})
+        browser.execute_cdp_cmd(
+            'Network.setExtraHTTPHeaders',
+            {'headers': {'Accept-Language': ACCEPT_LANGUAGE_HEADER}})
+        install_stealth_script(browser, logger)
     except Exception:
         try:
             browser.quit()
@@ -696,6 +770,9 @@ def _create_chrome_driver(factory, task_name=None, formatted_time=None, parsers=
 
     # 首次导航前统一替换 UA，避免站点按 "HeadlessChrome" 判定爬虫。
     apply_desktop_user_agent(browser, logger)
+    # 自检：反检测脚本没挂上时页面会看到 navigator.webdriver=true，站点直接 403，
+    # 而现象看起来像"站点封 IP"，排查成本很高，所以这里回读一次并打日志。
+    verify_stealth_script(browser, logger)
 
     if ssl_key_file_path:
         browser._traffic_ingestor_ssl_key_source_path = raw_ssl_key_file_path or ssl_key_file_path

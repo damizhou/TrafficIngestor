@@ -39,6 +39,7 @@ def run_visit(pool: UrlFindPool, container: str, visit_id: str, url: str) -> Vis
         "url": url,
         "page_load_timeout": config.PAGE_LOAD_TIMEOUT_SECONDS,
         "settle_seconds": config.PAGE_SETTLE_SECONDS,
+        "challenge_wait_seconds": config.PAGE_CHALLENGE_WAIT_SECONDS,
         "max_links": config.MAX_LINKS_PER_PAGE,
     }
     cmd = [

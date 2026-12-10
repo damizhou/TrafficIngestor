@@ -80,7 +80,9 @@ def extract_page_links(browser, max_links: int, is_page_url) -> list:
 def visit(payload: dict) -> dict:
     from selenium.common.exceptions import TimeoutException, WebDriverException
     from tools.browsers.chrome import CHROME_TASK_TMP_PREFIX, create_chrome_driver
-    from urlFind.page_validation import PageRejected, is_page_url, read_validated_page
+    from urlFind.page_validation import (
+        PageRejected, is_page_url, read_validated_page_with_retry,
+    )
 
     started = time.time()
     url = str(payload.get("url", "")).strip()
@@ -110,7 +112,8 @@ def visit(payload: dict) -> dict:
             return result
         time.sleep(float(payload.get("settle_seconds", 15)))
         try:
-            snapshot, status = read_validated_page(browser)
+            snapshot, status = read_validated_page_with_retry(
+                browser, float(payload.get("challenge_wait_seconds", 0) or 0))
         except PageRejected as exc:
             result["outcome"] = OUTCOME_REJECTED
             result["reason"] = str(exc)

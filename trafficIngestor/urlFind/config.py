@@ -75,6 +75,11 @@ SITE_COOLDOWN_SECONDS: int = 180
 # ============== 单页访问 ==============
 # 页面打开后的等待时间（秒），再做页面校验和链接提取。
 PAGE_SETTLE_SECONDS: int = 15
+# 校验发现 Cloudflare 挑战页（cf-mitigated: challenge）或校验期间导航变动时，
+# 最多再等多少秒让浏览器自行恢复；0 表示不等待、立即按原样拒绝。
+# 实测 Cloudflare 托管挑战一旦挑战失败就不会自行通过（等待 70s 仍 403），
+# 这类站点需要换出口 IP 或放弃，调大这个值只会拖慢整轮采集。
+PAGE_CHALLENGE_WAIT_SECONDS: int = 5
 # Chrome 页面加载超时（秒）。
 PAGE_LOAD_TIMEOUT_SECONDS: int = 60
 # 单次访问在容器内的硬超时（秒），包含 Chrome 启动、加载、等待和提取。

@@ -38,6 +38,14 @@ DESKTOP_EDGE_BITNESS = "64"
 DESKTOP_EDGE_WOW64 = False
 DESKTOP_EDGE_BRAND_GREASE = "Not_A Brand"
 DESKTOP_EDGE_BRAND_GREASE_VERSION = "8"
+
+# 语言只在这里定义一次：请求头、启动参数与 navigator.languages 必须同源。
+# Edge/Chrome 会把 accept-language 按逗号切分后原样作为 navigator.languages 暴露，
+# 所以注入脚本里的数组直接由请求头派生，避免两处各写一份之后漂移。
+ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9"
+LANG_PRIMARY = "zh-CN"
+NAVIGATOR_LANGUAGES = [item.strip()
+                       for item in ACCEPT_LANGUAGE.split(",") if item.strip()]
 _cached_edge_version = None
 EDGE_BACKGROUND_CAPTURE_EXCLUDE_HOSTS = (
     "edge.microsoft.com",
@@ -156,7 +164,7 @@ def _build_stealth_script(lang_primary, identity):
     script_payload = json.dumps(
         {
             "language": lang_primary,
-            "languages": [lang_primary, "zh"],
+            "languages": list(NAVIGATOR_LANGUAGES),
             "platform": identity["navigator_platform"],
             "userAgent": identity["user_agent"],
             "appVersion": identity["app_version"],
@@ -343,8 +351,6 @@ def create_edge_driver(task_name=None, formatted_time=None, parsers=None,
     if blocked_hosts is None:
         blocked_hosts = get_edge_background_capture_exclude_hosts(task_name)
     normalized_blocked_hosts = _normalize_hosts(blocked_hosts)
-    _ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9"
-    _LANG_PRIMARY = "zh-CN"
     desktop_edge_identity = _build_desktop_edge_identity()
     _DISABLED_EDGE_FEATURES = ",".join((
         "AsyncDns",
@@ -383,7 +389,7 @@ def create_edge_driver(task_name=None, formatted_time=None, parsers=None,
     edge_options.add_argument("--disable-infobars")
     edge_options.add_argument("--disable-software-rasterizer")
     edge_options.add_argument("--autoplay-policy=no-user-gesture-required")
-    edge_options.add_argument(f"--lang={_LANG_PRIMARY}")
+    edge_options.add_argument(f"--lang={LANG_PRIMARY}")
     edge_options.add_argument("--disable-background-networking")
     edge_options.add_argument("--disable-sync")
     edge_options.add_argument("--dns-prefetch-disable")
@@ -425,7 +431,7 @@ def create_edge_driver(task_name=None, formatted_time=None, parsers=None,
         "safebrowsing.enabled": False,
         "signin.allowed_on_next_startup": False,
         "translate.enabled": False,
-        "intl.accept_languages": _ACCEPT_LANGUAGE,
+        "intl.accept_languages": ACCEPT_LANGUAGE,
     }
     edge_options.add_experimental_option("prefs", prefs)
     edge_options.set_capability("goog:loggingPrefs", {"performance": "ALL"})
@@ -438,7 +444,7 @@ def create_edge_driver(task_name=None, formatted_time=None, parsers=None,
 
     browser = webdriver.Edge(service=service, options=edge_options)
     browser.execute_cdp_cmd('Network.enable', {})
-    _apply_user_agent_override(browser, _ACCEPT_LANGUAGE, desktop_edge_identity)
+    _apply_user_agent_override(browser, ACCEPT_LANGUAGE, desktop_edge_identity)
     if normalized_blocked_hosts:
         try:
             browser.execute_cdp_cmd(
@@ -447,9 +453,9 @@ def create_edge_driver(task_name=None, formatted_time=None, parsers=None,
             )
         except Exception as e:
             print(f"设置 Edge URL 拦截规则失败，将仅依赖 host-resolver-rules: {e}")
-    browser.execute_cdp_cmd('Network.setExtraHTTPHeaders', {'headers': {'Accept-Language': _ACCEPT_LANGUAGE}})
+    browser.execute_cdp_cmd('Network.setExtraHTTPHeaders', {'headers': {'Accept-Language': ACCEPT_LANGUAGE}})
     browser.execute_cdp_cmd('Page.addScriptToEvaluateOnNewDocument',
-                            {'source': _build_stealth_script(_LANG_PRIMARY, desktop_edge_identity)})
+                            {'source': _build_stealth_script(LANG_PRIMARY, desktop_edge_identity)})
 
     if ssl_key_file_path:
         return browser, ssl_key_file_path

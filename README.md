@@ -143,7 +143,7 @@ python trafficIngestor/host_scheduler_clash/single_csv_profiles.py trafficIngest
 
 `RETRY = 5`、`RESULT_DOMAIN_ROOT_DIR = "data"`、`TASK_CSV_DATA_ROOT_LAYOUT = True` 和 `SUCCESS_DELETE_GUARD_FIELD = "url"` 已固定在基类中，配置文件无需重复声明。HTTPS 入口最多执行 5 轮，每轮间隔 1200 秒，没有待处理任务时停止；Clash 入口执行 5 轮，每轮间隔 3600 秒。工作目录统一写入 `runtime/workspaces/`。
 
-`ACTION_PROFILE` 填写源码根目录下的浏览器文件路径，例如 `tools/browsers/chrome.py`、`tools/browsers/chrome_video.py`、`tools/browsers/edge.py`、`tools/browsers/firefox_ech.py`。入口启动前检查文件是否存在，并根据模块暴露的驱动函数识别浏览器类型，新增浏览器变体无需修改注册表。所有浏览器共用 `traffic_capture_single_csv/action.py`，宿主通过 `TRAFFIC_ACTION_PROFILE` 传入浏览器模块路径，运行前同步到该 profile 的独立工作目录。Firefox ECH 任务还会检查密钥日志中的 `ECH_SECRET`、`ECH_CONFIG` 及后续 TLS 1.3 流量密钥标签，缺失时任务失败。
+`ACTION_PROFILE` 填写源码根目录下的浏览器文件路径，例如 `tools/browsers/chrome.py`、`tools/browsers/chrome_video.py`、`tools/browsers/chrome_noquic.py`、`tools/browsers/edge.py`、`tools/browsers/firefox_ech.py`。`tools/browsers/chrome_noquic.py` 只关闭 QUIC（`--disable-quic` 加 policy `QuicAllowed=false`），其余行为与 `chrome.py` 完全一致，对应配置文件 `trafficIngestor/single_csv/chrome_noquic.py`。入口启动前检查文件是否存在，并根据模块暴露的驱动函数识别浏览器类型，新增浏览器变体无需修改注册表。所有浏览器共用 `traffic_capture_single_csv/action.py`，宿主通过 `TRAFFIC_ACTION_PROFILE` 传入浏览器模块路径，运行前同步到该 profile 的独立工作目录。Firefox ECH 任务还会检查密钥日志中的 `ECH_SECRET`、`ECH_CONFIG` 及后续 TLS 1.3 流量密钥标签，缺失时任务失败。
 
 ### 出口冷却与自动容器数
 `host_scheduler/egress_cooldown.py` 保证同一出口组访问同一网站的两次任务启动间隔不小于 `SITE_COOLDOWN_SECONDS`：

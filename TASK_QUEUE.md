@@ -1,3 +1,4 @@
+- [x] 已完成并验证：新增 tools/browsers/chrome_noquic.py 与 single_csv/chrome_noquic.py，仅通过 --disable-quic 与 policy QuicAllowed=false 关闭 QUIC，其余复用 chrome.py；语法、配置加载器与工厂开关检查通过，未跑容器抓包 - 2026-12-03 09:46:00
 - [x] 已完成并验证：将 single_csv 固定 IP 配置统一为五地区 /24 子网及每地区唯一网络名；E1 SGP 容器上限调整为 253 以符合地址容量，语法与配置一致性检查通过，未修改远程 Docker 网络 - 2026-11-12 17:25:10
 - [x] 已完成并验证：固定 IP 网络名统一为 traffic_ingestor_geo_sgp/fra/lon/ams/madrid_net，移除 europe、rsia、fixed_ip、spg 等旧后缀；配置与文档已同步 - 2026-11-12 17:32:56
 # 任务队列
