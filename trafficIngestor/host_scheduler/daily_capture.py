@@ -130,7 +130,7 @@ def load_config_module(config_path: Path) -> ModuleType:
 
 
 def resolve_out_root(base_dst: str) -> Path:
-    """从 base.py 的 BASE_DST 推导按天输出根目录。
+    """从 CONFIG 的 BASE_DST 推导按天输出根目录。
 
     `/netdisk2/ww/daily/20261211/` -> `/netdisk2/ww/daily`
     末尾不是 8 位日期时，直接把 BASE_DST 当成根目录。
