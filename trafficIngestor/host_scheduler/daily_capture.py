@@ -3,28 +3,28 @@
 """按天定时执行单 CSV 采集（默认连续 30 天，每天一次）。
 
 设计要点：
-- 采集配置以 `trafficIngestor/single_csv/base.py` 为准，本脚本只在每天运行时
-  覆盖 `CSV_PATH` 和 `BASE_DST`，其余参数（浏览器、容器数、冷却时间等）完全沿用。
+- 采集配置由本文件的 `CONFIG` / `ACTION_PROFILE` 提供（不再读取 single_csv/base.py）；
+  每天只在运行时覆盖 `CSV_PATH` 和 `BASE_DST`，其余参数原样沿用。
 - 每天把源任务 CSV 复制成独立工作副本再采集。因为
   `DELETE_CSV_RECORD_ON_SUCCESS=True` 会就地删行，直接对源文件采集会在第一天
   就把源 CSV 删空。
-- 每天的输出写到 `<OUT_ROOT>/<YYYYMMDD>/`，30 天数据互不覆盖。
+- 每天的输出写到 `<OUT_ROOT>/<YYYYMMDD>/`（由 `BASE_DST` 的父目录决定），30 天数据互不覆盖。
 - 每天一个子进程跑单 CSV 入口；入口自带 5 轮重试（间隔 20 分钟）直到没有待采任务。
 - 状态写入 `runtime/daily/state.json`，进程重启后自动跳过已完成的日期，
   未完成或中断的日期会续跑（沿用当天的工作副本，不会重复采集已成功的行）。
 
 用法：
     # 连续 30 天，每天 02:00 开跑（今天 02:00 已过则立即开跑）
-    venv/bin/python scripts/system/daily_capture.py --days 30 --at 02:00
+    venv/bin/python trafficIngestor/host_scheduler/daily_capture.py --days 30 --at 02:00
 
     # 只跑今天这一轮（用于验证链路）
-    venv/bin/python scripts/system/daily_capture.py --once
+    venv/bin/python trafficIngestor/host_scheduler/daily_capture.py --once
 
     # 只看计划，不真正采集
-    venv/bin/python scripts/system/daily_capture.py --days 30 --dry-run
+    venv/bin/python trafficIngestor/host_scheduler/daily_capture.py --days 30 --dry-run
 
     # 强制重跑指定日期（已有数据目录不会被删除）
-    venv/bin/python scripts/system/daily_capture.py --once --date 20261211 --force
+    venv/bin/python trafficIngestor/host_scheduler/daily_capture.py --once --date 20261211 --force
 """
 
 from __future__ import annotations
@@ -49,10 +49,38 @@ from types import ModuleType
 from typing import Dict, List, Optional, Tuple
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SOURCE_ROOT = REPO_ROOT / "trafficIngestor"
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = SOURCE_ROOT.parent
+PROJECT_ROOT = REPO_ROOT
+
+# 本脚本自带的采集配置：不再依赖 single_csv/base.py，需要换参数直接改这里
+CONFIG = {
+    "DELETE_CSV_RECORD_ON_SUCCESS": True,
+    "BASE_DST": "/netdisk2/ww/daily/sgp/20261211/",
+    # SGP 固定 IP 子网：172.18.0.0/24，网关 172.18.0.1，容器 172.18.0.2 起（最多 253 个）
+    # 出口节点数 = 10（SGP 现有节点），自动容器数 = 10 × ⌈2 × 180 ÷ 180⌉ = 20
+    "DOCKER_NETWORK": "traffic_ingestor_geo_sgp_net",
+    "DOCKER_NETWORK_OUTPUT_NODES": 10,
+    "DOCKER_NETWORK_SUBNET_PREFIX": 24,
+    "DOCKER_NETWORK_GATEWAY": "172.18.0.1",
+    "CONTAINER_IP_START": "172.18.0.2",
+    # 容器数不设置时自动计算：出口节点数 × ⌈网站数 × 预估耗时 ÷ 冷却时间⌉，默认即 15 × 网站数，
+    # 自动值最多 210 个（AUTO_CONTAINER_COUNT_MAX）；设置后作为上限。
+    # "CONTAINER_COUNT": 15,
+    # 同一出口节点访问同一网站的最小间隔（秒）；不设置时默认 180，设为 0 关闭。
+    # "SITE_COOLDOWN_SECONDS": 180,
+    # 单个任务的预估耗时（秒），用于自动计算容器数；不设置时默认 180。
+    # "TASK_DURATION_ESTIMATE_SECONDS": 180,
+    "CSV_PATH": os.path.join(
+        PROJECT_ROOT,
+        "scripts/result/ww/3xwiki_github.csv",
+    ),
+}
+ACTION_PROFILE = "tools/browsers/chrome.py"
+# 容器前缀与运行时锁都用这个名字
+RUNTIME_NAME = "traffic_capture_single_csv_daily"
+
 SCHEDULER_ENTRY = SOURCE_ROOT / "host_scheduler" / "single_csv_profiles.py"
-DEFAULT_CONFIG = SOURCE_ROOT / "single_csv" / "base.py"
 DEFAULT_STATE_DIR = REPO_ROOT / "runtime" / "daily"
 
 # 单天最多尝试次数：进程崩溃/中断后允许当天再跑一次
@@ -220,7 +248,7 @@ def write_day_config(
     source_config: Path,
     log: Logger,
 ) -> None:
-    """生成当天配置：沿用 base.py，只覆盖 CSV_PATH / BASE_DST。"""
+    """生成当天配置：沿用本脚本 CONFIG，只覆盖 CSV_PATH / BASE_DST。"""
     config = dict(base_config)
     config["CSV_PATH"] = str(plan.work_csv)
     config["BASE_DST"] = str(plan.out_dir)
@@ -233,7 +261,7 @@ def write_day_config(
         '"""\n\n'
         f"CONFIG = {pprint.pformat(config, sort_dicts=False, width=100)}\n\n"
         f"ACTION_PROFILE = {action_profile!r}\n"
-        'RUNTIME_NAME = "traffic_capture_single_csv_base"\n',
+        f"RUNTIME_NAME = {RUNTIME_NAME!r}\n",
         encoding="utf-8",
     )
     log(f"已生成当天配置: {plan.config_path}")
@@ -317,10 +345,10 @@ def parse_date(text: str) -> date:
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="按天定时执行单 CSV 采集（配置沿用 single_csv/base.py）。"
+        description="按天定时执行单 CSV 采集（默认使用本文件自带的 CONFIG）。"
     )
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
-                        help="采集配置文件，默认 trafficIngestor/single_csv/base.py")
+    parser.add_argument("--config", type=Path, default=None,
+                        help="临时改用其它 profile 配置文件；默认使用本文件的 CONFIG")
     parser.add_argument("--csv", type=Path, default=None,
                         help="任务 CSV，默认取配置文件里的 CSV_PATH")
     parser.add_argument("--out-root", type=Path, default=None,
@@ -358,9 +386,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: (_STOP.set(), log("收到 SIGTERM，准备退出")))
     signal.signal(signal.SIGINT, lambda *_: (_STOP.set(), log("收到 SIGINT，准备退出")))
 
-    module = load_config_module(args.config.expanduser().resolve())
-    base_config: dict = dict(module.CONFIG)
-    action_profile = str(module.ACTION_PROFILE)
+    if args.config is None:
+        base_config: dict = dict(CONFIG)
+        action_profile = ACTION_PROFILE
+        source_config = Path(__file__).resolve()
+    else:
+        module = load_config_module(args.config.expanduser().resolve())
+        base_config = dict(module.CONFIG)
+        action_profile = str(module.ACTION_PROFILE)
+        source_config = args.config.expanduser().resolve()
 
     source_csv = (args.csv or Path(str(base_config["CSV_PATH"]))).expanduser().resolve()
     if not source_csv.is_file():
@@ -376,7 +410,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         start = args.start_date or next_run_date(datetime.now(), args.at)
         days = [start + timedelta(days=offset) for offset in range(args.days)]
 
-    log(f"采集配置: {args.config.resolve()}")
+    log(f"采集配置: {source_config}")
     log(f"任务 CSV: {source_csv}（{count_csv_rows(source_csv)} 行）")
     log(f"输出根目录: {out_root}")
     log(f"状态目录: {state_dir}")
@@ -416,8 +450,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             rows = prepare_work_csv(source_csv, plan.work_csv,
                                     reuse=int(entry.get("attempts", 0)) > 0, log=log)
-            write_day_config(plan, base_config, action_profile,
-                             args.config.expanduser().resolve(), log)
+            write_day_config(plan, base_config, action_profile, source_config, log)
         except Exception as exc:  # noqa: BLE001 - 准备失败要记录并继续下一天
             log(f"[{index}/{len(days)}] {plan.day} 准备失败: {exc}")
             state.update(plan.day, status="failed", error=str(exc), attempts=attempts,

@@ -34,7 +34,7 @@ from host_scheduler.csv_ingestor_common import CsvIngestorProfile
 from host_scheduler.exit_ip_probe import query_container
 
 
-PROFILE_PATH = PROJECT_ROOT / "trafficIngestor" / "single_csv" / "test.py"
+PROFILE_PATH = PROJECT_ROOT / "trafficIngestor" / "single_csv" / "experiment_E1_sgp.py"
 CONTAINER_COUNT = 1
 MOUNT_CODE_IN_CONTAINERS = False
 DISABLE_OFFLOAD_DURING_POOL_PREPARE = False
@@ -53,9 +53,19 @@ def resolve_profile_path(raw_path: Path) -> Path:
     return candidates[0]
 
 
-def build_probe_class(profile_path: Path, count: int, workspace: Path):
+def resolve_container_count(attributes: dict) -> int:
+    """容器数优先取 profile 的 CONTAINER_COUNT，未配置时用本文件的兜底值。"""
+    count = attributes.get("CONTAINER_COUNT", CONTAINER_COUNT)
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        raise ValueError(f"CONTAINER_COUNT 必须是正整数，当前为 {count!r}")
+    return count
+
+
+def build_probe_class(profile_path: Path, workspace: Path):
     definition = profile_runner.load_profile_definition(profile_path)
     attributes = dict(definition.profile.class_attributes)
+    count = resolve_container_count(attributes)
+    print(f"容器数={count}（profile 中的 CONTAINER_COUNT）", flush=True)
     attributes.update(
         {
             "CONTAINER_COUNT": count,
@@ -96,8 +106,6 @@ def print_results(
 
 
 def run() -> int:
-    if CONTAINER_COUNT <= 0:
-        raise ValueError("CONTAINER_COUNT 必须是正整数")
     if DOCKER_COMMAND_TIMEOUT <= 0:
         raise ValueError("DOCKER_COMMAND_TIMEOUT 必须是正整数")
 
@@ -109,7 +117,6 @@ def run() -> int:
         workspace = Path(temp_dir)
         definition, ingestor_class = build_probe_class(
             profile_path,
-            CONTAINER_COUNT,
             workspace,
         )
         ingestor = ingestor_class()
