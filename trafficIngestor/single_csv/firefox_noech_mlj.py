@@ -6,18 +6,17 @@ from single_csv._common import PROJECT_ROOT
 
 
 CONFIG = {
-    "DELETE_CSV_RECORD_ON_SUCCESS": False,
-    "BASE_DST": "/netdisk/mlj/20261111/noech",
+    "BASE_DST": "/netdisk/mlj/20261211/noech",
     "DOCKER_IMAGE": "chuanzhoupan/trace_spider_firefox:152.0.6",
     "BROWSER_NAME": "firefox",
     "BROWSER_VERSION_COMMANDS": (("firefox", "--version"),),
-    "CONTAINER_COUNT": 100,
+    "CONTAINER_COUNT": 15,
     "CSV_PATH": os.path.join(
         PROJECT_ROOT,
         "scripts",
         "result",
         "mlj",
-        "noech-supported-hostnames_40.csv",
+        "dreamhostx40_noech.csv",
     ),
 }
 

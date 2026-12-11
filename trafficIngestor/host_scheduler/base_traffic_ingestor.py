@@ -145,6 +145,9 @@ class BaseTrafficIngestor(ABC):
     SUCCESS_OUTPUT_FILE_MODE: int = 0o664
     RESULT_DOMAIN_ROOT_DIR: str = "data"
     TASK_CSV_DATA_ROOT_LAYOUT: bool = True
+    # 复制到输出目录的任务 CSV 留档是否按 (id, url, domain) 去重；批量采集依赖副本里的
+    # 重复行做 manifest，BATCH_BY_DOMAIN 开启时始终保留原样。
+    DEDUPE_TASK_CSV_COPY: bool = True
     SUCCESS_DELETE_GUARD_FIELD: str = "url"
     DELETE_CSV_RECORD_ON_SUCCESS: bool = True
     CLEANUP_WAIT_SECONDS_ON_INCOMPLETE: float = 60.0
@@ -1589,6 +1592,7 @@ class BaseTrafficIngestor(ABC):
         self.normalize_success_output_dirs(base_dst, target_dir)
         if os.path.exists(target_path):
             self.log(f"任务 CSV 已存在，跳过复制: {target_path}")
+            self.dedupe_task_csv_copy(target_path)
             return target_path
 
         temp_fd, temp_path = tempfile.mkstemp(
@@ -1627,12 +1631,75 @@ class BaseTrafficIngestor(ABC):
             self.chown_path(target_path)
             self.normalize_success_output_path(target_path)
             self.log(f"已复制任务 CSV: {source_path} -> {target_path}")
+            self.dedupe_task_csv_copy(target_path)
             return target_path
         finally:
             try:
                 os.unlink(temp_path)
             except FileNotFoundError:
                 pass
+
+    def dedupe_task_csv_copy(self, target_path: str) -> None:
+        """把已复制的任务 CSV 留档按 (id, url, domain) 去重，保留首次出现的顺序。"""
+        if not self.DEDUPE_TASK_CSV_COPY or getattr(self, "BATCH_BY_DOMAIN", False):
+            return
+        path = os.path.abspath(str(target_path or ""))
+        if not path or not os.path.isfile(path):
+            return
+
+        with open(path, "rb") as probe:
+            encoding = "utf-8-sig" if probe.read(3) == b"\xef\xbb\xbf" else "utf-8"
+        try:
+            with open(path, "r", encoding=encoding, newline="") as source:
+                reader = csv.DictReader(source)
+                fieldnames = list(reader.fieldnames or [])
+                if not {"id", "url", "domain"}.issubset(fieldnames):
+                    return
+                rows = list(reader)
+        except (OSError, UnicodeDecodeError) as exc:
+            self.log(f"WARNING: 任务 CSV 副本去重读取失败，保留原样: {path} ({exc})")
+            return
+
+        seen = set()
+        kept: List[Dict[str, str]] = []
+        for row in rows:
+            key = tuple((row.get(name) or "").strip() for name in ("id", "url", "domain"))
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(row)
+        if len(kept) == len(rows):
+            return
+
+        try:
+            original_stat = os.stat(path)
+            temp_fd, temp_path = tempfile.mkstemp(
+                dir=os.path.dirname(path),
+                prefix=f".{os.path.basename(path)}.",
+                suffix=".tmp",
+            )
+            try:
+                with os.fdopen(temp_fd, "w", encoding=encoding, newline="") as target:
+                    writer = csv.DictWriter(target, fieldnames=fieldnames)
+                    writer.writeheader()
+                    for row in kept:
+                        writer.writerow({name: row.get(name, "") for name in fieldnames})
+                self.chown_path(temp_path)
+                os.chmod(temp_path, stat.S_IMODE(original_stat.st_mode))
+                os.replace(temp_path, path)
+            finally:
+                try:
+                    os.unlink(temp_path)
+                except FileNotFoundError:
+                    pass
+        except OSError as exc:
+            self.log(f"WARNING: 任务 CSV 副本去重失败，保留原样: {path} ({exc})")
+            return
+
+        self.log(
+            f"任务 CSV 副本已去重: {path} 数据行 {len(rows)} -> {len(kept)}"
+            f"（去掉 {len(rows) - len(kept)} 行重复）"
+        )
 
     @staticmethod
     def _artifact_stems(directory: Path, suffix: str) -> set:

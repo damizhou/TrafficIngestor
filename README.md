@@ -133,6 +133,7 @@ python trafficIngestor/host_scheduler_clash/single_csv_profiles.py trafficIngest
 - `DOCKER_IMAGE`：容器镜像；只有非默认镜像（Edge、Firefox 等）需要覆盖
 - `DELETE_CSV_RECORD_ON_SUCCESS`：任务成功后是否删除输入 CSV 中的对应记录，默认 `True`
 - `DELETE_CSV_FROM_JOURNAL_ON_START`：启动时是否按上次未完成的删行 journal / pending 文件补删 CSV 记录，默认 `True`；设为 `False` 时直接清理 journal
+- `DEDUPE_TASK_CSV_COPY`：复制到 BASE_DST/data 的任务 CSV 留档是否按 `(id, url, domain)` 去重，默认 `True`（只影响留档，实际任务仍按原 CSV 执行）；`BATCH_BY_DOMAIN` 批量采集需要副本里的重复行做 manifest，该模式下始终保留原样
 - `CLEAN_AND_RECREATE_CONTAINERS`：启动时删除同前缀旧容器并重建（保证 IP 连续），默认 `True`；设为 `False` 时复用已运行容器，缺少容器会直接报错
 - `SITE_COOLDOWN_SECONDS`：同一出口节点访问同一网站的最小启动间隔，默认 180 秒，`0` 关闭（见“出口冷却”）
 - `DOCKER_NETWORK`、`DOCKER_NETWORK_SUBNET_PREFIX`、`DOCKER_NETWORK_GATEWAY`、`CONTAINER_IP_START`：固定 IP 模式网络参数，网络不存在时自动创建
