@@ -7,14 +7,7 @@ from single_csv._common import PROJECT_ROOT
 
 CONFIG = {
     "DELETE_CSV_RECORD_ON_SUCCESS": True,
-    "BASE_DST": "/netdisk2/ww/daily/20261211/",
-    # SGP 固定 IP 子网：172.18.0.0/24，网关 172.18.0.1，容器 172.18.0.2 起（最多 253 个）
-    # 出口节点数 = 10（SGP 现有节点），自动容器数 = 10 × ⌈2 × 180 ÷ 180⌉ = 20
-    "DOCKER_NETWORK": "traffic_ingestor_geo_sgp_net",
-    "DOCKER_NETWORK_OUTPUT_NODES": 10,
-    "DOCKER_NETWORK_SUBNET_PREFIX": 24,
-    "DOCKER_NETWORK_GATEWAY": "172.18.0.1",
-    "CONTAINER_IP_START": "172.18.0.2",
+    "BASE_DST": "/netdisk/pcz/experiment_E0_us/",
     # 容器数不设置时自动计算：出口节点数 × ⌈网站数 × 预估耗时 ÷ 冷却时间⌉，默认即 15 × 网站数，
     # 自动值最多 210 个（AUTO_CONTAINER_COUNT_MAX）；设置后作为上限。
     # "CONTAINER_COUNT": 15,
@@ -24,7 +17,7 @@ CONFIG = {
     # "TASK_DURATION_ESTIMATE_SECONDS": 180,
     "CSV_PATH": os.path.join(
         PROJECT_ROOT,
-        "scripts/result/ww/3xwiki_github.csv",
+        "scripts/result/yjn/yjn_32_subpages_x3.csv",
     ),
 }
 ACTION_PROFILE = "tools/browsers/chrome.py"

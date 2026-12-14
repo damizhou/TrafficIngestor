@@ -9,12 +9,12 @@ CONFIG = {
     "DELETE_CSV_RECORD_ON_SUCCESS": True,
     "BASE_DST": "/netdisk/pcz/experiment_E0_us",
     "DOCKER_IMAGE": "chuanzhoupan/trace_spider:250912",
-    "CONTAINER_COUNT": 300,
     "CSV_PATH": os.path.join(
         PROJECT_ROOT,
         "scripts",
         "result",
-        "merged_shuffled_E0.csv",
+        "pcz",
+        "200x_mixed_urls_us.csv",
     ),
 }
 ACTION_PROFILE = "tools/browsers/chrome.py"

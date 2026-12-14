@@ -7,10 +7,9 @@ from single_csv._common import PROJECT_ROOT
 
 CONFIG = {
     "DELETE_CSV_RECORD_ON_SUCCESS": True,
+    "SHARED_FIXED_IP_NETWORK": "traffic_ingestor_geo_sgp_net",
     "DOCKER_IMAGE": "chuanzhoupan/trace_spider:250912",
     "BASE_DST": "/netdisk/pcz/experiment_E1_sgp",
-    "CONTAINER_COUNT": 253,
-    "SITE_COOLDOWN_SECONDS": 180,  
     "DOCKER_NETWORK": "traffic_ingestor_geo_sgp_net",
     "DOCKER_NETWORK_OUTPUT_NODES": 10,
     "DOCKER_NETWORK_SUBNET_PREFIX": 24,
@@ -20,7 +19,8 @@ CONFIG = {
         PROJECT_ROOT,
         "scripts",
         "result",
-        "merged_shuffled_E1.csv",
+        "pcz",
+        "200x_mixed_urls_sgp.csv",
     ),
 }
 ACTION_PROFILE = "tools/browsers/chrome.py"
