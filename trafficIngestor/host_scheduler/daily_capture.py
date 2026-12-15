@@ -12,6 +12,8 @@
 - 每天一个子进程跑单 CSV 入口；入口自带 5 轮重试（间隔 20 分钟）直到没有待采任务。
 - 状态写入 `runtime/daily/state.json`，进程重启后自动跳过已完成的日期，
   未完成或中断的日期会续跑（沿用当天的工作副本，不会重复采集已成功的行）。
+- 重启续跑按“目标天数 − 已完成天数”计算剩余天数：中途意外结束后再启动，
+  只继续跑剩下的天数，不会把已完成的日期重新算一遍、也不会把窗口重新拉满 30 天。
 
 用法：
     # 连续 30 天，每天 02:00 开跑（今天 02:00 已过则立即开跑）
@@ -25,6 +27,9 @@
 
     # 强制重跑指定日期（已有数据目录不会被删除）
     venv/bin/python trafficIngestor/host_scheduler/daily_capture.py --once --date 20261211 --force
+
+    # 忽略历史已完成天数，重新按 --days 开一轮全新计划
+    venv/bin/python trafficIngestor/host_scheduler/daily_capture.py --days 30 --ignore-history
 """
 
 from __future__ import annotations
@@ -58,9 +63,9 @@ CONFIG = {
     "DELETE_CSV_RECORD_ON_SUCCESS": True,
     "BASE_DST": "/netdisk2/ww/daily/sgp/20261211/",
     # SGP 固定 IP 子网：172.18.0.0/24，网关 172.18.0.1，容器 172.18.0.2 起（最多 253 个）
-    # 出口节点数 = 10（SGP 现有节点），自动容器数 = 10 × ⌈2 × 180 ÷ 180⌉ = 20
+    # 出口节点数 = 15（SGP 现有节点），自动容器数 = 15 × ⌈2 × 180 ÷ 180⌉ = 30
     "DOCKER_NETWORK": "traffic_ingestor_geo_sgp_net",
-    "DOCKER_NETWORK_OUTPUT_NODES": 10,
+    "DOCKER_NETWORK_OUTPUT_NODES": 15,
     "DOCKER_NETWORK_SUBNET_PREFIX": 24,
     "DOCKER_NETWORK_GATEWAY": "172.18.0.1",
     "CONTAINER_IP_START": "172.18.0.2",
@@ -165,6 +170,10 @@ class State:
         entry = self.data.setdefault(day, {})
         entry.update(fields)
         self.save()
+
+    def count_status(self, status: str) -> int:
+        """统计已完成天数的入口：按状态计数，用于重启时扣减剩余天数。"""
+        return sum(1 for entry in self.data.values() if entry.get("status") == status)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -356,6 +365,9 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR,
                         help="状态与日志目录，默认 runtime/daily")
     parser.add_argument("--days", type=int, default=30, help="连续采集天数，默认 30")
+    parser.add_argument("--ignore-history", action="store_true",
+                        help="忽略 state.json 中已完成的次数，按 --days 重新开一轮；默认按"
+                             "「目标天数 − 已完成天数」只续跑剩余天数")
     parser.add_argument("--start-date", type=parse_date, default=None,
                         help="首天日期 YYYYMMDD，默认今天")
     parser.add_argument("--at", type=parse_clock, default=(2, 0),
@@ -404,34 +416,54 @@ def main(argv: Optional[List[str]] = None) -> int:
     out_root = (args.out_root or resolve_out_root(str(base_config.get("BASE_DST", "")))).expanduser()
     out_root = out_root.resolve()
 
+    state = State(state_dir / "state.json")
+
+    # 重启续跑：已完成的天数从目标里扣掉，只继续跑剩余天数，不重新从第 1 天数满。
+    done_days = 0 if args.ignore_history else state.count_status("done")
     if args.once:
         days = [args.date or date.today()]
+        total_days = 1
+        seq_base = 0
+        if done_days:
+            log(f"检测到已完成 {done_days} 天；--once 只跑指定单日，不参与天数扣减")
     else:
+        total_days = max(int(args.days), 1)
+        remaining = max(total_days - done_days, 0)
+        if remaining <= 0:
+            log(f"目标 {total_days} 天，state.json 中已完成 {done_days} 天，无需继续采集")
+            log("全部计划执行完毕")
+            return 0
         start = args.start_date or next_run_date(datetime.now(), args.at)
-        days = [start + timedelta(days=offset) for offset in range(args.days)]
+        days = [start + timedelta(days=offset) for offset in range(remaining)]
+        seq_base = done_days
+        if done_days:
+            log(f"检测到已完成 {done_days} 天，本次继续跑剩余 {remaining} 天"
+                f"（{days[0]:%Y%m%d} ~ {days[-1]:%Y%m%d}）")
 
     log(f"采集配置: {source_config}")
     log(f"任务 CSV: {source_csv}（{count_csv_rows(source_csv)} 行）")
     log(f"输出根目录: {out_root}")
     log(f"状态目录: {state_dir}")
-    log(f"计划天数: {len(days)}（{days[0]:%Y%m%d} ~ {days[-1]:%Y%m%d}，每天 {args.at[0]:02d}:{args.at[1]:02d}）")
+    log(f"计划进度: 已完成 {seq_base}/{total_days} 天，本次执行 {len(days)} 天"
+        f"（{days[0]:%Y%m%d} ~ {days[-1]:%Y%m%d}，每天 {args.at[0]:02d}:{args.at[1]:02d}）")
 
-    state = State(state_dir / "state.json")
     exit_code = 0
 
     for index, day in enumerate(days, 1):
         if _STOP.is_set():
             break
+        # 序号接着已完成的天数往下排（重启后不再是 [1/30] 重新开始）
+        label = f"[{seq_base + index}/{total_days}]"
         plan = build_day_plan(day, out_root, state_dir, args.at, source_csv)
         entry = state.get(plan.day)
 
         if entry.get("status") == "done" and not args.force:
-            log(f"[{index}/{len(days)}] {plan.day} 已完成，跳过")
+            log(f"{label} {plan.day} 已完成，跳过")
             continue
         if (entry.get("status") == "failed"
                 and int(entry.get("attempts", 0)) >= MAX_ATTEMPTS_PER_DAY
                 and not args.force):
-            log(f"[{index}/{len(days)}] {plan.day} 已失败 {entry.get('attempts')} 次，跳过")
+            log(f"{label} {plan.day} 已失败 {entry.get('attempts')} 次，跳过")
             continue
 
         started_before = int(entry.get("attempts", 0)) > 0
@@ -440,10 +472,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             # 只有 --catch-up/--force，或该日期已经跑过一半（中断续跑）才立刻执行。
             if (not started_before and not args.catch_up and not args.force
                     and datetime.now() >= plan.run_at):
-                log(f"[{index}/{len(days)}] {plan.day} 已过 {plan.run_at:%H:%M}，"
+                log(f"{label} {plan.day} 已过 {plan.run_at:%H:%M}，"
                     "按默认策略不补跑，跳过")
                 continue
-            if not wait_until(plan.run_at, log, f"[{index}/{len(days)}] {plan.day}"):
+            if not wait_until(plan.run_at, log, f"{label} {plan.day}"):
                 break
 
         attempts = int(entry.get("attempts", 0)) + 1
@@ -452,21 +484,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                                     reuse=int(entry.get("attempts", 0)) > 0, log=log)
             write_day_config(plan, base_config, action_profile, source_config, log)
         except Exception as exc:  # noqa: BLE001 - 准备失败要记录并继续下一天
-            log(f"[{index}/{len(days)}] {plan.day} 准备失败: {exc}")
+            log(f"{label} {plan.day} 准备失败: {exc}")
             state.update(plan.day, status="failed", error=str(exc), attempts=attempts,
                          finished_at=datetime.now().isoformat(timespec="seconds"))
             exit_code = 1
             continue
 
         if args.dry_run:
-            log(f"[{index}/{len(days)}] {plan.day} 预演："
+            log(f"{label} {plan.day} 预演："
                 f"{sys.executable} {SCHEDULER_ENTRY} {plan.config_path}")
             continue
 
         state.update(plan.day, status="running", attempts=attempts,
                      out_dir=str(plan.out_dir), rows=rows,
                      started_at=datetime.now().isoformat(timespec="seconds"))
-        log(f"[{index}/{len(days)}] {plan.day} 开始采集（第 {attempts} 次尝试，"
+        log(f"{label} {plan.day} 开始采集（第 {attempts} 次尝试，"
             f"{rows} 个任务，输出 {plan.out_dir}）")
         started = time.time()
         returncode = run_day(plan, log)
@@ -475,7 +507,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if _STOP.is_set() and returncode != 0:
             state.update(plan.day, status="interrupted",
                          finished_at=datetime.now().isoformat(timespec="seconds"))
-            log(f"[{index}/{len(days)}] {plan.day} 被中断，下次启动会续跑")
+            log(f"{label} {plan.day} 被中断，下次启动会续跑")
             exit_code = 130
             break
 
@@ -483,7 +515,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         state.update(plan.day, status=status, returncode=returncode,
                      hours=round(elapsed, 2),
                      finished_at=datetime.now().isoformat(timespec="seconds"))
-        log(f"[{index}/{len(days)}] {plan.day} 结束：退出码={returncode}，"
+        log(f"{label} {plan.day} 结束：退出码={returncode}，"
             f"耗时={elapsed:.2f} 小时，日志 {plan.log_path}")
         if returncode != 0:
             exit_code = 1

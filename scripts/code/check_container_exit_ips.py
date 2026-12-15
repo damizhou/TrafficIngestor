@@ -4,8 +4,9 @@
 
 用法：
     python scripts/code/check_container_exit_ips.py
+    python scripts/code/check_container_exit_ips.py <单个 profile 路径>
 
-运行参数统一在本文件顶部的全局变量中修改。
+一次只探测一个 CSV profile；不给参数时使用本文件顶部的 PROFILE_PATH。
 
 脚本复用 profile 的镜像、网络、DNS 和固定 IP 配置，仅覆盖容器数量；
 不挂载项目代码、不读取或修改 CSV 任务记录，也不执行采集任务。
@@ -34,8 +35,8 @@ from host_scheduler.csv_ingestor_common import CsvIngestorProfile
 from host_scheduler.exit_ip_probe import query_container
 
 
-PROFILE_PATH = PROJECT_ROOT / "trafficIngestor" / "single_csv" / "experiment_E1_sgp.py"
-CONTAINER_COUNT = 1
+# 一次只处理一个 CSV：改这里，或用命令行参数覆盖。
+PROFILE_PATH = PROJECT_ROOT / "trafficIngestor" / "single_csv" / "experiment_E2_fra.py"
 MOUNT_CODE_IN_CONTAINERS = False
 DISABLE_OFFLOAD_DURING_POOL_PREPARE = False
 DOCKER_COMMAND_TIMEOUT = 60
@@ -53,22 +54,12 @@ def resolve_profile_path(raw_path: Path) -> Path:
     return candidates[0]
 
 
-def resolve_container_count(attributes: dict) -> int:
-    """容器数优先取 profile 的 CONTAINER_COUNT，未配置时用本文件的兜底值。"""
-    count = attributes.get("CONTAINER_COUNT", CONTAINER_COUNT)
-    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
-        raise ValueError(f"CONTAINER_COUNT 必须是正整数，当前为 {count!r}")
-    return count
-
-
 def build_probe_class(profile_path: Path, workspace: Path):
     definition = profile_runner.load_profile_definition(profile_path)
     attributes = dict(definition.profile.class_attributes)
-    count = resolve_container_count(attributes)
-    print(f"容器数={count}（profile 中的 CONTAINER_COUNT）", flush=True)
+    # 容器数不写死，探测时按 profile 的出口节点数决定（见 probe_profile）。
     attributes.update(
         {
-            "CONTAINER_COUNT": count,
             "BASE_DST": str(workspace / "output"),
             "MOUNT_CODE_IN_CONTAINERS": MOUNT_CODE_IN_CONTAINERS,
             "DISABLE_OFFLOAD_DURING_POOL_PREPARE": (
@@ -105,14 +96,8 @@ def print_results(
     return not failed
 
 
-def run() -> int:
-    if DOCKER_COMMAND_TIMEOUT <= 0:
-        raise ValueError("DOCKER_COMMAND_TIMEOUT 必须是正整数")
-
-    profile_path = resolve_profile_path(PROFILE_PATH)
-    if not profile_path.is_file():
-        raise FileNotFoundError(f"profile 文件不存在: {profile_path}")
-
+def probe_profile(profile_path: Path) -> bool:
+    """探测单个 profile，返回是否全部容器都查到了出口 IP。"""
     with tempfile.TemporaryDirectory(prefix=TEMPORARY_WORKSPACE_PREFIX) as temp_dir:
         workspace = Path(temp_dir)
         definition, ingestor_class = build_probe_class(
@@ -123,6 +108,14 @@ def run() -> int:
         lock_acquired = False
         names = []
         try:
+            # 容器数 = profile 的出口节点数：默认 bridge 固定 15，自建网络取
+            # DOCKER_NETWORK_OUTPUT_NODES，保证每个出口组都至少有一个容器被采到。
+            count = ingestor.get_output_node_count()
+            ingestor.CONTAINER_COUNT = count
+            print(
+                f"容器数={count}（出口节点数：网络={ingestor.get_target_docker_network()}）",
+                flush=True,
+            )
             ingestor.acquire_runtime_lock()
             lock_acquired = True
             names = ingestor.prepare_pool_once()
@@ -145,13 +138,25 @@ def run() -> int:
                 for future in concurrent.futures.as_completed(future_map):
                     container, internal_ip, external_ip, error = future.result()
                     results[container] = (internal_ip, external_ip, error)
-            return 0 if print_results(names, results) else 1
+            return print_results(names, results)
         finally:
             try:
                 ingestor.remove_containers()
             finally:
                 if lock_acquired:
                     ingestor.release_runtime_lock()
+
+
+def run() -> int:
+    if DOCKER_COMMAND_TIMEOUT <= 0:
+        raise ValueError("DOCKER_COMMAND_TIMEOUT 必须是正整数")
+
+    raw_profile = Path(sys.argv[1]) if len(sys.argv) > 1 else PROFILE_PATH
+    profile_path = resolve_profile_path(raw_profile)
+    if not profile_path.is_file():
+        raise FileNotFoundError(f"profile 文件不存在: {profile_path}")
+    print(f"===== {profile_path.name} =====", flush=True)
+    return 0 if probe_profile(profile_path) else 1
 
 
 def main() -> int:
